@@ -1,0 +1,27 @@
+#!/usr/bin/make -f
+
+PACKAGE = wine-loong64
+DEST_PATH = /opt/wine-loong64
+STAGING = debian/build/staging
+DEB_VERSION ?= $(shell sed -n 1p debian/changelog | cut -d"(" -f2 | cut -d")" -f1)
+DEB_NAME = $(PACKAGE)_$(DEB_VERSION)_loongarch64.deb
+SECTION = $(shell sed -n 's/^Section: //p' debian/control | head -n1)
+
+.PHONY: build binary clean
+
+build:
+	./tools/gitlab/build-linux-deb
+
+binary:
+	install -d $(STAGING)/DEBIAN
+	sed -n '/^Package:/,$$p' debian/control | sed -e "s/^Architecture: .*/Architecture: loongarch64/" > $(STAGING)/DEBIAN/control
+	sed -i "/^Package:/a Version: $(DEB_VERSION)" $(STAGING)/DEBIAN/control
+	install -D -m 755 debian/scripts/wine $(STAGING)/usr/bin/$(PACKAGE)
+	dpkg-deb --build --root-owner-group $(STAGING) debian/build/$(DEB_NAME)
+	# dpkg-buildpackage needs the .deb next to the .changes (parent dir) and
+	# recorded in debian/files; keep the debian/build copy for CI artifacts.
+	cp debian/build/$(DEB_NAME) ../$(DEB_NAME)
+	echo "$(DEB_NAME) $(SECTION) optional" > debian/files
+
+clean:
+	rm -rf debian/build debian/files
