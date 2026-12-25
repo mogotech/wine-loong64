@@ -1,0 +1,394 @@
+name: CI
+
+on:
+  pull_request:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GECKO_VER: 2.47.4
+  MONO_VER: 11.3.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-linux:
+    if: github.event_name == 'pull_request'
+    # The container jobs are pinned to ubuntu-24.04: ubuntu-latest may run ubuntu-26.04, whose
+    # Docker 29.4.2 seccomp profile blocks socketcall and with it the 32-bit Wine loader
+    # (actions/runner-images#14790).
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ vars.BUILD_IMAGE || format('ghcr.io/{0}:debian-trixie', github.repository) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: ./.github/actions/build-setup
+      - name: Rebase and build every commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch origin "$BASE_SHA"
+          git rebase "$BASE_SHA" --exec ./tools/gitlab/build-linux
+          git diff --name-only "$BASE_SHA" | sed -re '/\/tests\//!d; s@/tests/.*@/tests/Makefile.in@' |
+            (xargs -r ls 2>/dev/null || true) | xargs -r sed '/TESTDLL/!d; s@\.dll$@@; s@.*= *@@' >usr/local/share/wine/winetest.args
+      - uses: actions/upload-artifact@v7
+        with:
+          name: usr-local-linux
+          path: usr/local
+          retention-days: 1
+
+  build-linux-arm64:
+    if: false
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: ${{ vars.BUILD_IMAGE || format('ghcr.io/{0}:debian-trixie', github.repository) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: ./.github/actions/build-setup
+      - name: Rebase and build every commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch origin "$BASE_SHA"
+          git rebase "$BASE_SHA" --exec ./tools/gitlab/build-linux-arm64
+
+  build-mac:
+    if: false
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: ./.github/actions/build-setup
+      - name: Install Rosetta
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+      - name: Install build dependencies
+        run: |
+          brew install autoconf automake gettext pkg-config bison freetype mingw-w64 ccache
+          echo "$(brew --prefix ccache)/libexec" >> "$GITHUB_PATH"
+      - name: Rebase and build every commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch origin "$BASE_SHA"
+          git rebase "$BASE_SHA" --exec ./tools/gitlab/build-mac
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: config-log-mac
+          path: |
+            build64/config.log
+            build32/config.log
+          if-no-files-found: ignore
+
+  build-sast:
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ vars.BUILD_IMAGE || format('ghcr.io/{0}:debian-trixie', github.repository) }}
+    env:
+      SASTFLAGS: >-
+        -Xclang -analyzer-disable-checker=core.CallAndMessage
+        -Xclang -analyzer-disable-checker=core.DivideZero
+        -Xclang -analyzer-disable-checker=core.NullDereference
+        -Xclang -analyzer-disable-checker=core.UndefinedBinaryOperatorResult
+        -Xclang -analyzer-disable-checker=core.uninitialized.Assign
+        -Xclang -analyzer-disable-checker=deadcode.DeadStores
+        -Xclang -analyzer-disable-checker=unix.Malloc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/build-setup
+      - name: Run the static analyzer
+        run: |
+          ./tools/make_requests
+          ./tools/make_specfiles
+          ./tools/make_makefiles
+          autoreconf -f
+          cd build64
+          ../configure -q -C --enable-sast --enable-win64
+          make -s gl-code-quality-report.json SASTFLAGS="${SASTFLAGS}"
+          mv gl-code-quality-report.json "$BASEDIR"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gl-code-quality-report
+          path: gl-code-quality-report.json
+          if-no-files-found: error
+
+  build-winetest:
+    needs: build-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: usr-local-linux
+          path: usr/local
+      - name: Extract the test programs
+        run: |
+          mv usr/local/share/wine/winetest.args winetest.args
+          mv usr/local/lib/wine/i386-windows/winetest.exe winetest.exe
+          mv usr/local/lib/wine/x86_64-windows/winetest.exe winetest64.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winetest
+          path: |
+            winetest.args
+            winetest.exe
+            winetest64.exe
+
+  build-daily-linux:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ vars.BUILD_IMAGE || format('ghcr.io/{0}:debian-trixie', github.repository) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/build-setup
+      - name: Build
+        run: ./tools/gitlab/build-linux
+      - uses: actions/upload-artifact@v7
+        with:
+          name: usr-local-linux-daily
+          path: usr/local
+          retention-days: 1
+
+  build-daily-mac:
+    if: false
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/build-setup
+      - name: Install Rosetta
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+      - name: Install build dependencies
+        run: |
+          brew install autoconf automake gettext pkg-config bison freetype mingw-w64 ccache
+          echo "$(brew --prefix ccache)/libexec" >> "$GITHUB_PATH"
+      - name: Build
+        run: ./tools/gitlab/build-mac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: usr-local-mac-daily
+          path: usr/local
+          retention-days: 1
+
+  build-daily-winetest:
+    needs: build-daily-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: usr-local-linux-daily
+          path: usr/local
+      - name: Extract the test programs
+        run: |
+          mv usr/local/lib/wine/i386-windows/winetest.exe winetest.exe
+          mv usr/local/lib/wine/x86_64-windows/winetest.exe winetest64.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winetest-daily
+          path: |
+            winetest.exe
+            winetest64.exe
+
+  winehq-bot:
+    if: false
+    runs-on: ubuntu-latest
+    env:
+      WINEHQ_BOT_TOKEN: ${{ secrets.WINEHQ_BOT_TOKEN }}
+      WINEHQ_BOT_REPOSITORY: ${{ vars.WINEHQ_BOT_REPOSITORY }}
+      WINEHQ_BOT_WORKFLOW: ${{ vars.WINEHQ_BOT_WORKFLOW }}
+      PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+      PULL_REQUEST_REPOSITORY: ${{ github.event.pull_request.base.repo.full_name }}
+    steps:
+      - name: Trigger the WineHQ bot
+        if: env.WINEHQ_BOT_TOKEN != ''
+        run: |
+          curl -fs -X POST \
+            -H "Authorization: Bearer $WINEHQ_BOT_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$WINEHQ_BOT_REPOSITORY/actions/workflows/$WINEHQ_BOT_WORKFLOW/dispatches" \
+            -d "{\"ref\":\"master\",\"inputs\":{\"pull_request_number\":\"$PULL_REQUEST_NUMBER\",\"pull_request_repository\":\"$PULL_REQUEST_REPOSITORY\"}}"
+
+  test-linux:
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ vars.BUILD_IMAGE || format('ghcr.io/{0}:debian-trixie', github.repository) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: '32'
+            exe: usr/local/lib/wine/i386-windows/winetest.exe
+            tests: ''
+          - arch: '64'
+            exe: usr/local/lib/wine/x86_64-windows/winetest.exe
+            tests: dinput ntoskrnl.exe
+    name: test-linux-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions
+      - uses: actions/cache@v6
+        with:
+          path: |
+            wine-gecko-${{ env.GECKO_VER }}-x86.msi
+            wine-gecko-${{ env.GECKO_VER }}-x86_64.msi
+          key: wine-gecko-${{ env.GECKO_VER }}
+      - uses: actions/cache@v6
+        with:
+          path: wine-mono-${{ env.MONO_VER }}-x86.msi
+          key: wine-mono-${{ env.MONO_VER }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: usr-local-linux
+          path: usr/local
+      - uses: ./.github/actions/test-setup
+      # A non-interactive winetest run without test filters needs a tag and a job URL. On GitLab
+      # it derives them from CI_JOB_NAME and CI_JOB_URL, which GitHub Actions doesn't set.
+      - name: Run the tests
+        env:
+          INCLUDE_TESTS: ${{ matrix.tests }}
+        run: |
+          export WINETEST_COLOR=1
+          wine ${{ matrix.exe }} -q -q -o - -J winetest.xml -t "github-test-linux-${{ matrix.arch }}" -u "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" $INCLUDE_TESTS
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: winetest-linux-${{ matrix.arch }}
+          path: winetest.xml
+          if-no-files-found: ignore
+
+  test-windows:
+    needs: build-winetest
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: '32'
+            exe: winetest.exe
+          - arch: '64'
+            exe: winetest64.exe
+    name: test-windows-${{ matrix.arch }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: winetest
+          path: .
+      - name: Run the tests
+        run: |
+          $WINETEST_ARGS = @(Get-Content ./winetest.args)
+          if ($WINETEST_ARGS.count -gt 0) {
+            ./${{ matrix.exe }} -q -q -o - -J winetest.tmp @WINETEST_ARGS >winetest.log
+          } else {
+            echo '<?xml version="1.0" encoding="UTF-8"?><testsuites/>' >winetest.tmp
+            echo $null >winetest.log
+          }
+      - name: Collect the results
+        if: always()
+        run: |
+          Get-Content ./winetest.tmp | Set-Content -Encoding utf8 winetest.xml
+          Get-Content ./winetest.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: winetest-windows-${{ matrix.arch }}
+          path: |
+            winetest.xml
+            winetest.log
+          if-no-files-found: ignore
+
+  debian:
+    needs: build-daily-linux
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ vars.BUILD_IMAGE || format('ghcr.io/{0}:debian-trixie', github.repository) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: '32'
+            exe: usr/local/lib/wine/i386-windows/winetest.exe
+          - arch: wow64
+            exe: usr/local/lib/wine/i386-windows/winetest.exe
+            winearch: wow64
+          - arch: '64'
+            exe: usr/local/lib/wine/x86_64-windows/winetest.exe
+    name: debian-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions
+      - uses: actions/cache@v6
+        with:
+          path: |
+            wine-gecko-${{ env.GECKO_VER }}-x86.msi
+            wine-gecko-${{ env.GECKO_VER }}-x86_64.msi
+          key: wine-gecko-${{ env.GECKO_VER }}
+      - uses: actions/cache@v6
+        with:
+          path: wine-mono-${{ env.MONO_VER }}-x86.msi
+          key: wine-mono-${{ env.MONO_VER }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: usr-local-linux-daily
+          path: usr/local
+      - uses: ./.github/actions/test-setup
+      - name: Run the tests
+        run: ${{ matrix.winearch && format('WINEARCH={0} ', matrix.winearch) || '' }}wine ${{ matrix.exe }} -q -t "github-debian-${{ matrix.arch }}" -u "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  windows:
+    needs: build-daily-winetest
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: '32'
+            exe: winetest.exe
+          - arch: '64'
+            exe: winetest64.exe
+    name: windows-${{ matrix.arch }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: winetest-daily
+          path: .
+      - name: Run the tests
+        run: ./${{ matrix.exe }} -q -t "github-windows-${{ matrix.arch }}" -u "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"

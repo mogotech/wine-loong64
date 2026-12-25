@@ -1,0 +1,31 @@
+name: Build setup
+description: Restore the build caches and prepare the source tree for a Wine build.
+runs:
+  using: composite
+  steps:
+    - name: Restore the ccache cache
+      uses: actions/cache@v6
+      with:
+        path: ccache
+        key: ${{ github.job }}-ccache-${{ github.run_id }}
+        restore-keys: ${{ github.job }}-ccache-
+    - name: Restore the config caches
+      uses: actions/cache@v6
+      with:
+        path: |
+          build32/config.cache
+          build64/config.cache
+        key: ${{ github.job }}-config-${{ hashFiles('configure.ac', 'tools/gitlab/image.docker') }}
+        restore-keys: ${{ github.job }}-config-
+    - name: Prepare the source tree
+      shell: bash
+      run: |
+        echo "BASEDIR=$PWD" >> "$GITHUB_ENV"
+        echo "CCACHE_BASEDIR=$PWD" >> "$GITHUB_ENV"
+        echo "CCACHE_DIR=$PWD/ccache" >> "$GITHUB_ENV"
+        echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+        echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        git fetch --tags
+        mkdir -p build32 build64
+        rm -fr .git/rebase-merge

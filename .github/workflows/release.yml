@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'wine-*'
+
+permissions:
+  contents: read
+
+jobs:
+  create-release:
+    if: github.repository == vars.RELEASE_REPOSITORY
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      BASE_URL: https://dl.winehq.org/wine/source/
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: ANNOUNCE.md
+          sparse-checkout-cone-mode: false
+      - name: Compute the release variables
+        id: vars
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(expr "$RELEASE_TAG" ':' 'wine-\(.*\)')
+          test -n "$version" || exit 1
+          major=$(expr "$version" ':' '\([0-9]\+\)\.')
+          minor=$(expr "$version" ':' '[0-9]\+\(\.[0-9]\+\)')
+          test "$minor" = ".0" || minor=".x"
+          release_path="/$RELEASE_TAG.tar.xz"
+          {
+            echo "version=$version"
+            echo "url=$BASE_URL$major$minor$release_path"
+          } >> "$GITHUB_OUTPUT"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ steps.vars.outputs.version }}
+          RELEASE_URL: ${{ steps.vars.outputs.url }}
+        run: |
+          {
+            cat ANNOUNCE.md
+            echo
+            echo "## Assets"
+            echo
+            echo "- [Source code]($RELEASE_URL)"
+          } > release-notes.md
+          gh release create "$RELEASE_TAG" --verify-tag --title "Wine $RELEASE_VERSION" --notes-file release-notes.md

@@ -1,0 +1,123 @@
+name: Build image
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - tools/gitlab/image.docker
+      - .github/workflows/image.yml
+  pull_request:
+    paths:
+      - tools/gitlab/image.docker
+      - .github/workflows/image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-image-amd64:
+    runs-on: ubuntu-latest
+    container:
+      image: quay.io/buildah/stable
+      options: --privileged
+      env:
+        STORAGE_DRIVER: vfs
+    env:
+      ARCH: amd64
+      USER_UID: '1001'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | buildah login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build the image
+        run: |
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-trixie"
+          buildah build --from debian:trixie --platform="linux/$ARCH" --tag "$image_dest-$ARCH" --file "$GITHUB_WORKSPACE/tools/gitlab/image.docker" --env "ARCH=$ARCH" --env "USER_UID=$USER_UID"
+      - name: Check the image
+        run: |
+          # image.docker writes some downloaded files even when the server answers with an
+          # error page, so make sure that they are usable before the image is pushed.
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-trixie"
+          ctr=$(buildah from "$image_dest-$ARCH")
+          buildah run "$ctr" -- grep -q SNDCTL_SYSINFO /usr/lib/oss/include/sys/soundcard.h ||
+            { echo "::error::/usr/lib/oss/include/sys/soundcard.h is not a valid header, its download probably failed"; exit 1; }
+          if [ "$ARCH" = amd64 ]
+          then
+            buildah run "$ctr" -- head -c 4 /usr/local/bin/sarif-converter | grep -q ELF ||
+              { echo "::error::/usr/local/bin/sarif-converter is not an executable, its download probably failed"; exit 1; }
+          fi
+          buildah rm "$ctr"
+      - name: Push the image
+        run: |
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-trixie"
+          buildah push "$image_dest-$ARCH"
+
+  build-image-arm64:
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: quay.io/buildah/stable
+      options: --privileged
+      env:
+        STORAGE_DRIVER: vfs
+    env:
+      ARCH: arm64
+      USER_UID: '1001'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | buildah login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build the image
+        run: |
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-trixie"
+          buildah build --from debian:trixie --platform="linux/$ARCH" --tag "$image_dest-$ARCH" --file "$GITHUB_WORKSPACE/tools/gitlab/image.docker" --env "ARCH=$ARCH" --env "USER_UID=$USER_UID"
+      - name: Check the image
+        run: |
+          # image.docker writes some downloaded files even when the server answers with an
+          # error page, so make sure that they are usable before the image is pushed.
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-trixie"
+          ctr=$(buildah from "$image_dest-$ARCH")
+          buildah run "$ctr" -- grep -q SNDCTL_SYSINFO /usr/lib/oss/include/sys/soundcard.h ||
+            { echo "::error::/usr/lib/oss/include/sys/soundcard.h is not a valid header, its download probably failed"; exit 1; }
+          if [ "$ARCH" = amd64 ]
+          then
+            buildah run "$ctr" -- head -c 4 /usr/local/bin/sarif-converter | grep -q ELF ||
+              { echo "::error::/usr/local/bin/sarif-converter is not an executable, its download probably failed"; exit 1; }
+          fi
+          buildah rm "$ctr"
+      - name: Push the image
+        run: |
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-trixie"
+          buildah push "$image_dest-$ARCH"
+
+  build-image:
+    needs: [build-image-amd64, build-image-arm64]
+    runs-on: ubuntu-latest
+    container:
+      image: quay.io/buildah/stable
+      options: --privileged
+      env:
+        STORAGE_DRIVER: vfs
+    steps:
+      - name: Log in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | buildah login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Merge and push the manifest
+        run: |
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-trixie"
+          buildah manifest create "$image_dest"
+          buildah manifest add "$image_dest" "docker://$image_dest-amd64"
+          buildah manifest add "$image_dest" "docker://$image_dest-arm64"
+          buildah manifest push --all "$image_dest"
