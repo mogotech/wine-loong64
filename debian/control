@@ -1,0 +1,14 @@
+Source: wine-loong64
+Section: otherosfs
+Priority: optional
+Maintainer: mogotech <mogoweb@126.com>
+Homepage: https://github.com/mogotech/wine-loong64
+
+Package: wine-loong64
+Architecture: loongarch64
+Maintainer: mogotech <mogoweb@126.com>
+Depends: lat (>= 1.6.4deepin1-1), i386-runtime-extra
+Description: Windows API implementation packaged for LoongArch64 (LAT)
+ Wine runs Windows applications on POSIX systems. This package ships the
+ x86-64 build of Wine with wow64 support (i386 and x86_64 PE modules) and
+ executes on LoongArch64 hosts through the LAT user-mode translator.
