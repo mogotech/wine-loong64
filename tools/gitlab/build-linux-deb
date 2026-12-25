@@ -1,0 +1,26 @@
+#!/bin/bash
+
+echo "Building $(git log -1)"
+echo "---"
+
+set -Eeuxo pipefail
+
+BASEDIR=${BASEDIR:-$PWD}
+DEB_STAGING=$BASEDIR/debian/build/staging
+DEST_PATH=/opt/wine-loong64
+
+./tools/make_requests
+./tools/make_specfiles
+./tools/make_makefiles
+autoreconf -f
+
+mkdir -p debian/build
+cd debian/build
+../configure -q -C --prefix=$DEST_PATH --libdir=$DEST_PATH/lib --enable-archs=i386,x86_64 --with-mingw --disable-tests --without-ffmpeg
+make -s
+make -s install DESTDIR=$DEB_STAGING
+
+rm -rf $DEB_STAGING$DEST_PATH/lib/wine/*/lib*.a
+
+cd "$BASEDIR"
+git reset --hard

@@ -1,0 +1,53 @@
+name: Build deb
+
+on:
+  push:
+    tags:
+      - 'wine-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version, for example 11.5-1 (defaults to debian/changelog)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ vars.BUILD_IMAGE || format('ghcr.io/{0}:debian-trixie', github.repository) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/build-setup
+      - name: Compute the package version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if test -n "$INPUT_VERSION"; then
+            version="$INPUT_VERSION"
+          elif test "$GITHUB_REF_TYPE" = tag; then
+            version="${GITHUB_REF_NAME#wine-}-1"
+          else
+            version=$(sed -n 's/^wine-loong64 (\([^ )]*\)).*/\1/p' debian/changelog | head -1)
+          fi
+          test -n "$version" || { echo "Unable to determine the package version" >&2; exit 1; }
+          echo "DEB_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Package version: $version"
+      - name: Build
+        run: debian/rules build
+      - name: Package
+        run: debian/rules binary
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wine-loong64-deb
+          path: debian/build/*.deb
+          retention-days: 30

@@ -1,0 +1,7 @@
+#!/bin/sh
+
+if test -z "$WINEDEBUG"; then
+    export WINEDEBUG=-all
+fi
+
+/opt/wine-loong64/bin/wine "$@"

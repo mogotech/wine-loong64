@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+
+PACKAGE = wine-loong64
+DEST_PATH = /opt/wine-loong64
+STAGING = debian/build/staging
+DEB_VERSION ?= $(shell sed -n 1p debian/changelog | cut -d"(" -f2 | cut -d")" -f1)
+
+.PHONY: build binary clean
+
+build:
+	./tools/gitlab/build-linux-deb
+
+binary:
+	install -d $(STAGING)/DEBIAN
+	sed -n '/^Package:/,$$p' debian/control | sed -e "s/^Architecture: .*/Architecture: loongarch64/" > $(STAGING)/DEBIAN/control
+	sed -i "/^Package:/a Version: $(DEB_VERSION)" $(STAGING)/DEBIAN/control
+	install -D -m 755 debian/scripts/wine $(STAGING)/usr/bin/$(PACKAGE)
+	dpkg-deb --build --root-owner-group $(STAGING) debian/build/$(PACKAGE)_$(DEB_VERSION)_loongarch64.deb
+
+clean:
+	rm -rf debian/build
