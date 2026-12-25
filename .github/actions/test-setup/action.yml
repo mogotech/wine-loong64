@@ -1,0 +1,46 @@
+name: Test setup
+description: Prepare the environment for running Wine tests.
+runs:
+  using: composite
+  steps:
+    - name: Prepare the environment for Wine
+      shell: bash
+      run: |
+        echo "::group::Preparing environment for Wine"
+        export BASEDIR="$PWD"
+        export PATH="$BASEDIR/usr/local/bin:$PATH"
+        export DISPLAY=:0
+        export LC_ALL=C.UTF-8
+        export LP_NUM_THREADS=4
+        export WINEDEBUG=err-all,fixme-all
+
+        echo "BASEDIR=$BASEDIR" >> "$GITHUB_ENV"
+        echo "$BASEDIR/usr/local/bin" >> "$GITHUB_PATH"
+        {
+          echo "DISPLAY=$DISPLAY"
+          echo "LC_ALL=$LC_ALL"
+          echo "LP_NUM_THREADS=$LP_NUM_THREADS"
+          echo "WINEDEBUG=$WINEDEBUG"
+        } >> "$GITHUB_ENV"
+
+        cat > "$HOME/xorg.conf" << EOF
+        Section "Device"
+          Identifier "dummy"
+          Driver "dummy"
+          VideoRam 32768
+        EndSection
+        EOF
+        echo 'exec /usr/bin/fvwm -f config -c "Style * MwmDecor" -c "Style * UsePPosition" 2>/dev/null' > "$HOME/.xinitrc"
+        startx -- -config "$HOME/xorg.conf" "$DISPLAY" > "$HOME/startx.log" 2>&1 &
+        while ! pgrep fvwm >/dev/null 2>&1; do sleep 1; done
+
+        test -f "wine-gecko-$GECKO_VER-x86.msi" || curl -o "wine-gecko-$GECKO_VER-x86.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86.msi"
+        test -f "wine-gecko-$GECKO_VER-x86_64.msi" || curl -o "wine-gecko-$GECKO_VER-x86_64.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86_64.msi"
+        test -f "wine-mono-$MONO_VER-x86.msi" || curl -o "wine-mono-$MONO_VER-x86.msi" "https://dl.winehq.org/wine/wine-mono/$MONO_VER/wine-mono-$MONO_VER-x86.msi"
+        mkdir -p "$HOME/Documents" "$HOME/Desktop" usr/local/share/wine/gecko usr/local/share/wine/mono
+        ln -sf "$BASEDIR/wine-gecko-$GECKO_VER-x86.msi" "$BASEDIR/wine-gecko-$GECKO_VER-x86_64.msi" usr/local/share/wine/gecko
+        ln -sf "$BASEDIR/wine-mono-$MONO_VER-x86.msi" usr/local/share/wine/mono
+        pulseaudio --start --exit-idle-time=-1
+        wine wineboot.exe -u
+        wineserver -w
+        echo "::endgroup::"
