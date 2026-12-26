@@ -1,0 +1,13 @@
+name: Test summary
+description: Summarize the winetest JUnit XML reports in the job summary and annotate the failing tests.
+inputs:
+  paths:
+    description: Glob pattern matching the directories that contain a winetest.xml report.
+    required: false
+    default: winetest-results-*
+runs:
+  using: composite
+  steps:
+    - name: Summarize the test results
+      shell: bash
+      run: perl "$GITHUB_ACTION_PATH/summarize.pl" "${{ inputs.paths }}"
