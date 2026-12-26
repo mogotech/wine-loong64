@@ -284,7 +284,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: winetest-linux-${{ matrix.arch }}
+          name: winetest-results-linux-${{ matrix.arch }}
           path: winetest.xml
           if-no-files-found: ignore
 
@@ -325,11 +325,39 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: winetest-windows-${{ matrix.arch }}
+          name: winetest-results-windows-${{ matrix.arch }}
           path: |
             winetest.xml
             winetest.log
           if-no-files-found: ignore
+
+  test-summary:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [test-linux, test-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: winetest-results-*
+      - name: Report the test jobs status
+        run: |
+          {
+            echo "| Job | Result |"
+            echo "| --- | --- |"
+            echo "| test-linux | ${{ needs.test-linux.result }} |"
+            echo "| test-windows | ${{ needs.test-windows.result }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/test-summary
+      - name: Fail if the tests were not successful
+        if: needs.test-linux.result != 'success' || needs.test-windows.result != 'success'
+        run: |
+          echo "test-linux: ${{ needs.test-linux.result }}"
+          echo "test-windows: ${{ needs.test-windows.result }}"
+          exit 1
 
   debian:
     needs: build-daily-linux
