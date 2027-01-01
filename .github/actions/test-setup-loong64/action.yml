@@ -1,0 +1,94 @@
+name: Test setup (self-hosted loong64)
+description: Prepare a self-hosted LoongArch64 host for running the Wine tests against the wine-loong64 package.
+inputs:
+  wine-dir:
+    description: Directory holding the bin/ and lib/ of the package to test, /opt/wine-loong64 or a copy unpacked elsewhere.
+    required: true
+  winearch:
+    description: Architecture of the test prefix, win64 for the 64-bit tests, or empty for the package default.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Prepare the environment for Wine
+      shell: bash
+      env:
+        WINE_DIR: ${{ inputs.wine-dir }}
+        WINEARCH: ${{ inputs.winearch }}
+      run: |
+        echo "::group::Preparing environment for Wine"
+        # Nothing of the run is kept in the runner user's home: the prefix, the PulseAudio
+        # socket and the files the tests extract all live in the job's private directory.
+        export WINEPREFIX="$RUNNER_TEMP/prefix"
+        export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+        export LC_ALL=C.UTF-8
+        export LP_NUM_THREADS=4
+        export WINEDEBUG=err-all,fixme-all
+        mkdir -p "$WINEPREFIX" "$XDG_RUNTIME_DIR"
+        chmod 700 "$XDG_RUNTIME_DIR"
+
+        if command -v Xvfb >/dev/null && command -v fvwm >/dev/null
+        then
+            # The hosted runners start Xorg on the dummy driver. The seat of a desktop host is
+            # taken by the session of the runner user, so run a private Xvfb with the same window
+            # manager instead, and leave that session alone.
+            display=:99
+            while test -e "/tmp/.X${display#:}-lock"; do display=":$(( ${display#:} + 1 ))"; done
+            # Their output goes to files, a background process holding the output of the step
+            # open would keep the step from finishing.
+            Xvfb "$display" -ac -nolisten tcp -screen 0 1920x1080x24 > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+            echo $! > "$RUNNER_TEMP/xvfb.pid"
+            for i in $(seq 50); do test -S "/tmp/.X11-unix/X${display#:}" && break; sleep 0.2; done
+            if test ! -S "/tmp/.X11-unix/X${display#:}"
+            then
+                cat "$RUNNER_TEMP/xvfb.log"
+                echo "::error::Xvfb did not start on display $display"
+                exit 1
+            fi
+            fvwm -d "$display" -f config -c "Style * MwmDecor" -c "Style * UsePPosition" > "$RUNNER_TEMP/fvwm.log" 2>&1 &
+            echo $! > "$RUNNER_TEMP/fvwm.pid"
+            for i in $(seq 30); do pgrep -u "$(id -u)" -f "fvwm -d $display" >/dev/null && break; sleep 1; done
+        else
+            # The tests then have to use the desktop session of the runner user, which DISPLAY
+            # has to point to (set it in the .env file of the runner, :0 by default).
+            display="${DISPLAY:-:0}"
+            echo "::warning::Xvfb and fvwm are not installed, the tests use the desktop session on display $display. Install them with: sudo apt install xvfb fvwm"
+        fi
+        export DISPLAY="$display"
+
+        # A PulseAudio daemon of our own, without a sound card like the one of the hosted
+        # runners, so that the audio tests don't play on the devices of the desktop session.
+        pulseaudio --start --exit-idle-time=-1 -n --load=module-null-sink --load=module-native-protocol-unix ||
+            echo "::warning::PulseAudio did not start, the audio tests will fail"
+
+        test -f "wine-gecko-$GECKO_VER-x86.msi" || curl -o "wine-gecko-$GECKO_VER-x86.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86.msi"
+        test -f "wine-gecko-$GECKO_VER-x86_64.msi" || curl -o "wine-gecko-$GECKO_VER-x86_64.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86_64.msi"
+        test -f "wine-mono-$MONO_VER-x86.msi" || curl -o "wine-mono-$MONO_VER-x86.msi" "https://dl.winehq.org/wine/wine-mono/$MONO_VER/wine-mono-$MONO_VER-x86.msi"
+        # wineboot looks for the msi files in the data directory of the package, or when that is
+        # owned by root because the package was installed with dpkg, in the cache of the runner user.
+        if test -w "$WINE_DIR/share/wine"
+        then
+            gecko_dir="$WINE_DIR/share/wine/gecko"
+            mono_dir="$WINE_DIR/share/wine/mono"
+        else
+            gecko_dir="$HOME/.cache/wine"
+            mono_dir="$gecko_dir"
+        fi
+        mkdir -p "$gecko_dir" "$mono_dir"
+        ln -sf "$PWD/wine-gecko-$GECKO_VER-x86.msi" "$PWD/wine-gecko-$GECKO_VER-x86_64.msi" "$gecko_dir"
+        ln -sf "$PWD/wine-mono-$MONO_VER-x86.msi" "$mono_dir"
+
+        timeout 900 "$WINE_DIR/bin/wine" wineboot.exe -u
+        timeout 300 "$WINE_DIR/bin/wineserver" -w
+        echo "::endgroup::"
+
+        {
+            echo "DISPLAY=$DISPLAY"
+            echo "LC_ALL=$LC_ALL"
+            echo "LP_NUM_THREADS=$LP_NUM_THREADS"
+            echo "WINEDEBUG=$WINEDEBUG"
+            echo "WINEPREFIX=$WINEPREFIX"
+            echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+            if test -n "$WINEARCH"; then echo "WINEARCH=$WINEARCH"; fi
+        } >> "$GITHUB_ENV"

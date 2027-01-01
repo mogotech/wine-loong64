@@ -10,6 +10,10 @@ on:
         description: Package version, for example 11.5-1 (defaults to debian/changelog)
         required: false
         type: string
+      run-tests:
+        description: Run the Wine tests on the loong64 self-hosted runner (see .github/loong64-runner.md)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -17,6 +21,10 @@ permissions:
 defaults:
   run:
     shell: bash
+
+env:
+  GECKO_VER: 2.47.4
+  MONO_VER: 11.3.0
 
 jobs:
   build-deb:
@@ -51,3 +59,172 @@ jobs:
           name: wine-loong64-deb
           path: debian/build/*.deb
           retention-days: 30
+
+  build-winetest:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run-tests }}
+    # Pinned like the container jobs of ci.yml: ubuntu-latest may run an Ubuntu whose Docker
+    # seccomp profile blocks the 32-bit Wine loader.
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ vars.BUILD_IMAGE || format('ghcr.io/{0}:debian-trixie', github.repository) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/build-setup
+      # The package is built with --disable-tests, and winetest embeds every test program as a
+      # resource, so the test jobs only need the two winetest executables of a full build.
+      - name: Build
+        run: ./tools/gitlab/build-linux
+      - name: Extract the test programs
+        run: |
+          mv usr/local/lib/wine/i386-windows/winetest.exe winetest.exe
+          mv usr/local/lib/wine/x86_64-windows/winetest.exe winetest64.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winetest
+          path: |
+            winetest.exe
+            winetest64.exe
+
+  test-loong64:
+    name: test-loong64-${{ matrix.arch }}
+    needs: [build-deb, build-winetest]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run-tests }}
+    runs-on: [self-hosted, loong64]
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: '32'
+            exe: winetest.exe
+            tests: ''
+          - arch: '64'
+            exe: winetest64.exe
+            tests: dinput ntoskrnl.exe
+            winearch: win64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions
+      - uses: actions/cache@v6
+        with:
+          path: |
+            wine-gecko-${{ env.GECKO_VER }}-x86.msi
+            wine-gecko-${{ env.GECKO_VER }}-x86_64.msi
+          key: wine-gecko-${{ env.GECKO_VER }}
+      - uses: actions/cache@v6
+        with:
+          path: wine-mono-${{ env.MONO_VER }}-x86.msi
+          key: wine-mono-${{ env.MONO_VER }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: wine-loong64-deb
+          path: deb
+      - uses: actions/download-artifact@v8
+        with:
+          name: winetest
+          path: winetest
+      - name: Install the package
+        env:
+          # extract unpacks the package into the job directory and runs it from there, which
+          # needs no privilege at all since Wine locates its files relative to its own binaries.
+          # dpkg installs it system-wide, which needs passwordless sudo for dpkg on the runner.
+          INSTALL: ${{ vars.LOONG64_DEB_INSTALL || 'extract' }}
+        run: |
+          deb=$(ls deb/*.deb)
+          case "$INSTALL" in
+            extract)
+              root="$RUNNER_TEMP/wine-root"
+              dpkg-deb -x "$deb" "$root"
+              wine_dir="$root/opt/wine-loong64"
+              ;;
+            dpkg)
+              sudo -n dpkg -i "$deb"
+              wine_dir=/opt/wine-loong64
+              ;;
+            *)
+              echo "::error::LOONG64_DEB_INSTALL must be extract or dpkg, not '$INSTALL'"
+              exit 1
+              ;;
+          esac
+          test -x "$wine_dir/bin/wine" || { echo "::error::$wine_dir/bin/wine is missing from the package"; exit 1; }
+          {
+            echo "WINE_DIR=$wine_dir"
+            echo "WINE=$wine_dir/bin/wine"
+            # bin/wine locates ntdll.so through /proc/self/exe, which the LAT translator may
+            # not report as the path of the package; WINEDLLPATH is its last resort.
+            echo "WINEDLLPATH=$wine_dir/lib/wine"
+          } >> "$GITHUB_ENV"
+      - name: Smoke test the package
+        run: |
+          if ! output=$("$WINE" --version 2>&1)
+          then
+            echo "::error::The package does not run on this host, see the loader error below"
+            echo "$output"
+            echo
+            echo "Highest glibc symbol version the package needs (the x86-64 runtime of LAT provides $(grep -aoE 'GLIBC_2\.[0-9]+' /usr/gnemul/lat-x86_64/lib/x86_64-linux-gnu/libc.so.6 2>/dev/null | sort -uV | tail -1)):"
+            for file in "$WINE_DIR/bin/wine" "$WINE_DIR/bin/wineserver" "$WINE_DIR"/lib/wine/x86_64-unix/*.so; do
+              version=$(grep -aoE 'GLIBC_2\.[0-9]+' "$file" | sort -uV | tail -1)
+              if test -n "$version"; then printf '%-10s %s\n' "$version" "${file#"$WINE_DIR"/}"; fi
+            done | sort -Vr | head -5
+            exit 1
+          fi
+          echo "$output"
+      - uses: ./.github/actions/test-setup-loong64
+        with:
+          wine-dir: ${{ env.WINE_DIR }}
+          winearch: ${{ matrix.winearch }}
+      # A non-interactive winetest run without test filters needs a tag and a job URL. On GitLab
+      # it derives them from CI_JOB_NAME and CI_JOB_URL, which GitHub Actions doesn't set.
+      - name: Run the tests
+        env:
+          INCLUDE_TESTS: ${{ matrix.tests }}
+        run: |
+          export WINETEST_COLOR=1
+          # The artifact transfer does not preserve the executable bits.
+          chmod +x winetest/*.exe
+          "$WINE" "$GITHUB_WORKSPACE/winetest/${{ matrix.exe }}" -q -q -o - -J winetest.xml -t "github-test-loong64-${{ matrix.arch }}" -u "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" $INCLUDE_TESTS
+      # The self-hosted runner keeps what a job leaves running, so stop the display and the
+      # audio daemon started for the tests.
+      - name: Stop the test environment
+        if: always()
+        run: |
+          if test -n "$XDG_RUNTIME_DIR"; then pulseaudio -k 2>/dev/null || true; fi
+          "$WINE_DIR/bin/wineserver" -k 2>/dev/null || true
+          for name in fvwm xvfb; do
+            test ! -f "$RUNNER_TEMP/$name.pid" || kill "$(cat "$RUNNER_TEMP/$name.pid")" 2>/dev/null || true
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: winetest-results-loong64-${{ matrix.arch }}
+          path: winetest.xml
+          if-no-files-found: ignore
+
+  test-summary:
+    needs: test-loong64
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.run-tests) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: winetest-results-loong64-*
+      - name: Report the test jobs status
+        run: |
+          {
+            echo "| Job | Result |"
+            echo "| --- | --- |"
+            echo "| test-loong64 | ${{ needs.test-loong64.result }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/test-summary
+      - name: Fail if the tests were not successful
+        if: needs.test-loong64.result != 'success'
+        run: |
+          echo "test-loong64: ${{ needs.test-loong64.result }}"
+          exit 1
