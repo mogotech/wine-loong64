@@ -14,6 +14,10 @@ on:
         description: Run the Wine tests on the loong64 self-hosted runner (see .github/loong64-runner.md)
         type: boolean
         default: true
+      tests:
+        description: Tests to run in the 32-bit suite instead of all of them, for example kernel32 ntdll
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -97,7 +101,8 @@ jobs:
     needs: [build-deb, build-winetest]
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.run-tests }}
     runs-on: [self-hosted, loong64]
-    timeout-minutes: 240
+    # The translator makes the tests several times slower than on the hosted x86-64 runners.
+    timeout-minutes: 480
     strategy:
       fail-fast: false
       matrix:
@@ -182,15 +187,17 @@ jobs:
           wine-dir: ${{ env.WINE_DIR }}
           winearch: ${{ matrix.winearch }}
       # A non-interactive winetest run without test filters needs a tag and a job URL. On GitLab
-      # it derives them from CI_JOB_NAME and CI_JOB_URL, which GitHub Actions doesn't set.
+      # it derives them from CI_JOB_NAME and CI_JOB_URL, which GitHub Actions doesn't set. Each
+      # test gets a quarter of an hour instead of the two minutes winetest allows by default,
+      # which the translator can need.
       - name: Run the tests
         env:
-          INCLUDE_TESTS: ${{ matrix.tests }}
+          INCLUDE_TESTS: ${{ (matrix.arch == '32' && inputs.tests) || matrix.tests }}
         run: |
           export WINETEST_COLOR=1
           # The artifact transfer does not preserve the executable bits.
           chmod +x winetest/*.exe
-          "$WINE" "$GITHUB_WORKSPACE/winetest/${{ matrix.exe }}" -q -q -o - -J winetest.xml -t "github-test-loong64-${{ matrix.arch }}" -u "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" $INCLUDE_TESTS
+          "$WINE" "$GITHUB_WORKSPACE/winetest/${{ matrix.exe }}" -q -q -o - -J winetest.xml -w 900 -t "github-test-loong64-${{ matrix.arch }}" -u "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" $INCLUDE_TESTS
       # The self-hosted runner keeps what a job leaves running, so stop the display and the
       # audio daemon started for the tests.
       - name: Stop the test environment
