@@ -1,0 +1,76 @@
+# Build image for the wine-loong64 package. Its x86-64 binaries have to run with the LAT
+# translator, whose guest runtime is a Debian 10 userland with glibc 2.28, so this is Debian
+# buster and not the trixie of image.docker that the regular CI builds use.
+FROM debian:buster
+
+WORKDIR /tmp
+
+RUN export DEBIAN_FRONTEND=noninteractive; \
+    echo 'path-exclude=/usr/share/doc/*' > /etc/dpkg/dpkg.cfg.d/99-exclude-cruft && \
+    echo 'path-exclude=/usr/share/locale/*' >> /etc/dpkg/dpkg.cfg.d/99-exclude-cruft && \
+    echo 'path-exclude=/usr/share/man/*' >> /etc/dpkg/dpkg.cfg.d/99-exclude-cruft && \
+    echo 'APT::Install-Recommends "false";' > /etc/apt/apt.conf && \
+    echo '#!/bin/sh' > /usr/sbin/policy-rc.d && \
+    echo 'exit 101' >> /usr/sbin/policy-rc.d && \
+    chmod +x /usr/sbin/policy-rc.d && \
+    echo 'deb http://archive.debian.org/debian buster main' > /etc/apt/sources.list && \
+    echo 'deb http://archive.debian.org/debian-security buster/updates main' >> /etc/apt/sources.list && \
+    echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99-archive && \
+    apt-get update && \
+    apt-get install -y \
+        autoconf \
+        bison \
+        ca-certificates \
+        ccache \
+        flex \
+        g++ \
+        g++-mingw-w64-i686 \
+        g++-mingw-w64-x86-64 \
+        gcc \
+        gcc-mingw-w64-i686 \
+        gcc-mingw-w64-x86-64 \
+        gettext \
+        git \
+        libasound2-dev \
+        libcapi20-dev \
+        libcups2-dev \
+        libdbus-1-dev \
+        libfontconfig-dev \
+        libfreetype6-dev \
+        libgl1-mesa-dev \
+        libgnutls28-dev \
+        libgphoto2-dev \
+        libice-dev \
+        libkrb5-dev \
+        libpcsclite-dev \
+        libpulse-dev \
+        libsane-dev \
+        libsdl2-dev \
+        libudev-dev \
+        libunwind-dev \
+        libusb-1.0-0-dev \
+        libv4l-dev \
+        libva-dev \
+        libvulkan-dev \
+        libwayland-dev \
+        libx11-dev \
+        libxcomposite-dev \
+        libxcursor-dev \
+        libxext-dev \
+        libxi-dev \
+        libxinerama-dev \
+        libxkbcommon-dev \
+        libxrandr-dev \
+        libxrender-dev \
+        libxxf86vm-dev \
+        make \
+        ocl-icd-opencl-dev \
+        perl \
+        pkg-config \
+        samba-dev \
+        unixodbc-dev \
+        x11proto-dev && \
+    apt-get clean && \
+    useradd -m -u "${USER_UID:-1000}" gitlab
+
+USER gitlab

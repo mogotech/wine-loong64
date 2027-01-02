@@ -25,6 +25,7 @@ AC_ARG_ENABLE(maintainer-mode, AS_HELP_STRING([--enable-maintainer-mode],[enable
 AC_ARG_ENABLE(sast,  AS_HELP_STRING([--enable-sast],[enable static application security testing using Clang]))
 AC_ARG_ENABLE(silent-rules, AS_HELP_STRING([--enable-silent-rules],[use silent build rules (override: "make V=1")]))
 AC_ARG_ENABLE(werror, AS_HELP_STRING([--enable-werror],[treat compilation warnings as errors]))
+AC_ARG_ENABLE(syscall-user-dispatch, AS_HELP_STRING([--disable-syscall-user-dispatch],[do not use syscall user dispatch on x86-64 Linux, it cannot work under a binary translator]))
 
 AC_ARG_WITH(alsa,      AS_HELP_STRING([--without-alsa],[do not use the Alsa sound support]))
 AC_ARG_WITH(capi,      AS_HELP_STRING([--without-capi],[do not use CAPI (ISDN support)]))
@@ -2096,6 +2097,15 @@ if test "$wine_use_preloader" = "yes"
 then
   WINELOADER_PROGRAMS="$WINELOADER_PROGRAMS wine-preloader"
   AC_DEFINE(HAVE_WINE_PRELOADER, 1, [Define to 1 if the Wine preloader is being used.])
+fi
+
+dnl **** Syscall user dispatch ****
+
+dnl A binary translator makes its own system calls outside of the region that syscall user
+dnl dispatch allows, so every one of them would raise SIGSYS.
+if test "x$enable_syscall_user_dispatch" = xno
+then
+  AC_DEFINE(WINE_NO_SYSCALL_USER_DISPATCH, 1, [Define to 1 if syscall user dispatch must not be used.])
 fi
 
 dnl **** Check for functions ****

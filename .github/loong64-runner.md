@@ -6,6 +6,18 @@ host registered as a self-hosted runner, once `build-deb` and `build-winetest` a
 `test-linux-64` in `ci.yml`, with the same test lists, and `test-summary` reports both in the
 summary of the run, with the failing tests annotated like for a pull request.
 
+## How the package is built
+
+The package is built on amd64 with the image of `tools/gitlab/image-deb.docker`, which is
+Debian buster: the guest runtime of LAT is a Debian 10 userland with glibc 2.28, and binaries
+linked against a newer glibc, like those of a trixie build, don't start under the translator.
+The same goes for the libraries that the drivers load at run time, which come from that
+runtime too. The image is built by the `Build image` workflow.
+
+`build-linux-deb` also configures Wine with `--disable-syscall-user-dispatch`: under a binary
+translator, syscall user dispatch turns every system call of the translator itself into
+SIGSYS, which kills each process as soon as it starts.
+
 ## What the test jobs do on the host
 
 1. Unpack the package into the job directory with `dpkg-deb -x`, see below, and run

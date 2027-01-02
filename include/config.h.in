@@ -812,6 +812,9 @@
    backward compatibility; new code need not use it. */
 #undef STDC_HEADERS
 
+/* Define to 1 if syscall user dispatch must not be used. */
+#undef WINE_NO_SYSCALL_USER_DISPATCH
+
 /* Define if xattr functions take additional arguments (macOS) */
 #undef XATTR_ADDITIONAL_OPTIONS
 

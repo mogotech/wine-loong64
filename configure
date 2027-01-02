@@ -939,6 +939,7 @@ enable_maintainer_mode
 enable_sast
 enable_silent_rules
 enable_werror
+enable_syscall_user_dispatch
 with_alsa
 with_capi
 with_coreaudio
@@ -2667,6 +2668,9 @@ Optional Features:
                           Clang
   --enable-silent-rules   use silent build rules (override: "make V=1")
   --enable-werror         treat compilation warnings as errors
+  --disable-syscall-user-dispatch
+                          do not use syscall user dispatch on x86-64 Linux, it
+                          cannot work under a binary translator
   --disable-largefile     omit support for large files
   --disable-year2038      don't support timestamps after 2038
 
@@ -4345,6 +4349,12 @@ fi
 if test ${enable_werror+y}
 then :
   enableval=$enable_werror;
+fi
+
+# Check whether --enable-syscall-user-dispatch was given.
+if test ${enable_syscall_user_dispatch+y}
+then :
+  enableval=$enable_syscall_user_dispatch;
 fi
 
 
@@ -20955,6 +20965,14 @@ then
   WINELOADER_PROGRAMS="$WINELOADER_PROGRAMS wine-preloader"
 
 printf '%s\n' "#define HAVE_WINE_PRELOADER 1" >>confdefs.h
+
+fi
+
+
+if test "x$enable_syscall_user_dispatch" = xno
+then
+
+printf '%s\n' "#define WINE_NO_SYSCALL_USER_DISPATCH 1" >>confdefs.h
 
 fi
 

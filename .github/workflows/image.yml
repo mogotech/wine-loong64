@@ -7,12 +7,19 @@ on:
       - master
     paths:
       - tools/gitlab/image.docker
+      - tools/gitlab/image-deb.docker
       - .github/workflows/image.yml
   pull_request:
     paths:
       - tools/gitlab/image.docker
+      - tools/gitlab/image-deb.docker
       - .github/workflows/image.yml
   workflow_dispatch:
+    inputs:
+      deb-only:
+        description: Only build the image the wine-loong64 package is built with
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +31,9 @@ defaults:
 
 jobs:
   build-image-amd64:
+    # The jobs for the CI image of the regular builds are skipped when only the package image
+    # is asked for.
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.deb-only }}
     runs-on: ubuntu-latest
     container:
       image: quay.io/buildah/stable
@@ -63,6 +73,7 @@ jobs:
           buildah push "$image_dest-$ARCH"
 
   build-image-arm64:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.deb-only }}
     runs-on: ubuntu-24.04-arm
     container:
       image: quay.io/buildah/stable
@@ -102,6 +113,7 @@ jobs:
           buildah push "$image_dest-$ARCH"
 
   build-image:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.deb-only }}
     needs: [build-image-amd64, build-image-arm64]
     runs-on: ubuntu-latest
     container:
@@ -121,3 +133,39 @@ jobs:
           buildah manifest add "$image_dest" "docker://$image_dest-amd64"
           buildah manifest add "$image_dest" "docker://$image_dest-arm64"
           buildah manifest push --all "$image_dest"
+
+  build-image-deb:
+    # The image the wine-loong64 package is built with, see tools/gitlab/image-deb.docker.
+    # Only amd64: the package is built on amd64 whatever the architecture it is installed on.
+    runs-on: ubuntu-latest
+    container:
+      image: quay.io/buildah/stable
+      options: --privileged
+      env:
+        STORAGE_DRIVER: vfs
+    env:
+      USER_UID: '1001'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | buildah login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build the image
+        run: |
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-buster"
+          buildah build --from debian:buster --platform linux/amd64 --tag "$image_dest" --file "$GITHUB_WORKSPACE/tools/gitlab/image-deb.docker" --env "USER_UID=$USER_UID"
+      - name: Check the image
+        run: |
+          # The package is built with the mingw-w64 of buster, make sure that it is there.
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-buster"
+          ctr=$(buildah from "$image_dest")
+          buildah run "$ctr" -- x86_64-w64-mingw32-gcc -dumpmachine | grep -q x86_64-w64-mingw32 ||
+            { echo "::error::x86_64-w64-mingw32-gcc is not usable in the image"; exit 1; }
+          buildah run "$ctr" -- ldd --version | sed -n 1p | grep -q '2\.28' ||
+            { echo "::error::the image is not based on glibc 2.28"; exit 1; }
+          buildah rm "$ctr"
+      - name: Push the image
+        run: |
+          image_dest="ghcr.io/${GITHUB_REPOSITORY,,}:debian-buster"
+          buildah push "$image_dest"

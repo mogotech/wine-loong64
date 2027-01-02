@@ -9,6 +9,9 @@ BASEDIR=${BASEDIR:-$PWD}
 DEB_STAGING=$BASEDIR/debian/build/staging
 DEST_PATH=/opt/wine-loong64
 
+# debian/rules runs this script without a jobserver, so ask make for all the CPUs here.
+export MAKEFLAGS="${MAKEFLAGS:--j$(nproc)}"
+
 ./tools/make_requests
 ./tools/make_specfiles
 ./tools/make_makefiles
@@ -16,7 +19,9 @@ autoreconf -f
 
 mkdir -p debian/build
 cd debian/build
-../../configure -q -C --prefix=$DEST_PATH --libdir=$DEST_PATH/lib --enable-archs=i386,x86_64 --with-mingw --disable-tests --without-ffmpeg
+# The package runs through the LAT binary translator, under which syscall user dispatch turns
+# every system call of the translator into SIGSYS.
+../../configure -q -C --prefix=$DEST_PATH --libdir=$DEST_PATH/lib --enable-archs=i386,x86_64 --with-mingw --disable-tests --without-ffmpeg --disable-syscall-user-dispatch
 make -s
 make -s install DESTDIR=$DEB_STAGING
 

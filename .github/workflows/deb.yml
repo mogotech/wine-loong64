@@ -30,7 +30,10 @@ jobs:
   build-deb:
     runs-on: ubuntu-latest
     container:
-      image: ${{ vars.BUILD_IMAGE || format('ghcr.io/{0}:debian-trixie', github.repository) }}
+      # The x86-64 binaries of the package have to run with the glibc 2.28 of the LAT runtime,
+      # so it is built with the buster image of tools/gitlab/image-deb.docker and not with the
+      # trixie image of the regular CI builds.
+      image: ${{ vars.DEB_BUILD_IMAGE || format('ghcr.io/{0}:debian-buster', github.repository) }}
     steps:
       - uses: actions/checkout@v7
         with:
