@@ -62,9 +62,11 @@ runs:
         pulseaudio --start --exit-idle-time=-1 -n --load=module-null-sink --load=module-native-protocol-unix ||
             echo "::warning::PulseAudio did not start, the audio tests will fail"
 
-        test -f "wine-gecko-$GECKO_VER-x86.msi" || curl -o "wine-gecko-$GECKO_VER-x86.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86.msi"
-        test -f "wine-gecko-$GECKO_VER-x86_64.msi" || curl -o "wine-gecko-$GECKO_VER-x86_64.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86_64.msi"
-        test -f "wine-mono-$MONO_VER-x86.msi" || curl -o "wine-mono-$MONO_VER-x86.msi" "https://dl.winehq.org/wine/wine-mono/$MONO_VER/wine-mono-$MONO_VER-x86.msi"
+        # -f keeps an error page from being taken for an installer, the retries get past the
+        # name resolution of a self-hosted host that works only intermittently.
+        test -f "wine-gecko-$GECKO_VER-x86.msi" || curl -f --retry 10 --retry-delay 5 --retry-all-errors -o "wine-gecko-$GECKO_VER-x86.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86.msi"
+        test -f "wine-gecko-$GECKO_VER-x86_64.msi" || curl -f --retry 10 --retry-delay 5 --retry-all-errors -o "wine-gecko-$GECKO_VER-x86_64.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86_64.msi"
+        test -f "wine-mono-$MONO_VER-x86.msi" || curl -f --retry 10 --retry-delay 5 --retry-all-errors -o "wine-mono-$MONO_VER-x86.msi" "https://dl.winehq.org/wine/wine-mono/$MONO_VER/wine-mono-$MONO_VER-x86.msi"
         # wineboot looks for the msi files in the data directory of the package, or when that is
         # owned by root because the package was installed with dpkg, in the cache of the runner user.
         if test -w "$WINE_DIR/share/wine"

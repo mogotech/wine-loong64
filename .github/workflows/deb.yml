@@ -78,6 +78,24 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # The self-hosted runner may not be able to reach dl.winehq.org, so have the test jobs
+      # restore the installers of Gecko and Mono from the cache instead of downloading them:
+      # fetch them here, where the network is reliable, and the cache action saves them.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            wine-gecko-${{ env.GECKO_VER }}-x86.msi
+            wine-gecko-${{ env.GECKO_VER }}-x86_64.msi
+          key: wine-gecko-${{ env.GECKO_VER }}
+      - uses: actions/cache@v6
+        with:
+          path: wine-mono-${{ env.MONO_VER }}-x86.msi
+          key: wine-mono-${{ env.MONO_VER }}
+      - name: Fetch the installers of Gecko and Mono
+        run: |
+          test -f "wine-gecko-$GECKO_VER-x86.msi" || curl -f -o "wine-gecko-$GECKO_VER-x86.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86.msi"
+          test -f "wine-gecko-$GECKO_VER-x86_64.msi" || curl -f -o "wine-gecko-$GECKO_VER-x86_64.msi" "https://dl.winehq.org/wine/wine-gecko/$GECKO_VER/wine-gecko-$GECKO_VER-x86_64.msi"
+          test -f "wine-mono-$MONO_VER-x86.msi" || curl -f -o "wine-mono-$MONO_VER-x86.msi" "https://dl.winehq.org/wine/wine-mono/$MONO_VER/wine-mono-$MONO_VER-x86.msi"
       - uses: ./.github/actions/build-setup
       # The package is built with --disable-tests, and winetest embeds every test program as a
       # resource, so the test jobs only need the two winetest executables of a full build.
