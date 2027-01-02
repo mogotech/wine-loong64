@@ -77,8 +77,10 @@ jobs:
       - uses: ./.github/actions/build-setup
       # The package is built with --disable-tests, and winetest embeds every test program as a
       # resource, so the test jobs only need the two winetest executables of a full build.
+      # build-linux runs make without a jobserver, so ask for all the CPUs here, in the shell:
+      # a value in env: is not expanded and make would read a literal -j$(nproc) as unlimited.
       - name: Build
-        run: ./tools/gitlab/build-linux
+        run: MAKEFLAGS="-j$(nproc)" ./tools/gitlab/build-linux
       - name: Extract the test programs
         run: |
           mv usr/local/lib/wine/i386-windows/winetest.exe winetest.exe
